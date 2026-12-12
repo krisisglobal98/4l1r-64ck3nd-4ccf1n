@@ -391,3 +391,15 @@ func (c Client) Parameter(ctx context.Context, tid, key string) (string, error) 
 	}
 	return strings.TrimSpace(x.Value), err
 }
+
+// Rate is the rate of currency from into to of a rate type valid on date (Kurs master; "" when there is none).
+func (c Client) Rate(ctx context.Context, tid, from, to, rateType, date string) (string, error) {
+	var x struct {
+		Rate json.Number `json:"rate"`
+	}
+	err := c.get(ctx, tid, "/pm/masters/exchange-rates/lookup?from="+url.QueryEscape(from)+"&to="+url.QueryEscape(to)+"&type="+url.QueryEscape(rateType)+"&date="+url.QueryEscape(date), &x)
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	return x.Rate.String(), err
+}

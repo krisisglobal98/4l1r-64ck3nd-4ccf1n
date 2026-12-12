@@ -470,6 +470,31 @@ func TestAccountingPositive(t *testing.T) {
 		}
 	})
 
+	t.Run("AC17 a USD payment takes the day's rate; the invoice's receivable clears at its own rate, the rest is exchange gain", func(t *testing.T) {
+		inv := docID("USDINV")
+		ev := map[string]any{"source": "ff", "docType": "invoice", "docId": inv, "docNo": "INV/FX", "revision": 1, "action": "post", "accountingDate": d,
+			"currency": "USD", "rate": "16000", "lines": []map[string]any{
+				{"role": "RECEIVABLE", "side": "D", "amount": "1000.00"},
+				{"role": "REVENUE", "side": "C", "amount": "1000.00", "hint": map[string]string{"chargeCode": "MKB001"}},
+			}}
+		must(t, call(t, "POST", "/acct/events", ev, ffToken()...), 200)
+		pay := map[string]any{"source": "ff", "docType": "receivable_payment", "docId": docID("RCV"), "docNo": "RCV/FX", "revision": 1, "action": "post",
+			"accountingDate": d, "currency": "USD", "lines": []map[string]any{
+				{"role": "BANK", "side": "D", "amount": "1000.00", "hint": map[string]string{"bankAccount": "MRP001"}},
+				{"role": "RECEIVABLE", "side": "C", "amount": "1000.00", "hint": map[string]string{"settles": inv}},
+			}}
+		r := must(t, call(t, "POST", "/acct/events", pay, ffToken()...), 200)
+		j := must(t, call(t, "GET", "/acct/journals/"+r.str("journalId"), nil), 200)
+		got := map[string]string{}
+		for _, l := range j.Obj["lines"].([]any) {
+			m := l.(map[string]any)
+			got[m["accountNo"].(string)] = m["debit"].(string) + "/" + m["credit"].(string)
+		}
+		if got["1-1200"] != "16200000.00/0.00" || got["1-1300"] != "0.00/16000000.00" || got["7-1100"] != "0.00/200000.00" {
+			t.Errorf("payment lines %v", got)
+		}
+	})
+
 	t.Run("AC16 the audit trail names what accounting did", func(t *testing.T) {
 		a := must(t, call(t, "GET", "/acct/audit?book=UJI", nil), 200)
 		acts := map[string]bool{}

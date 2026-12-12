@@ -14,6 +14,9 @@ type Hint struct {
 	TaxType     string `json:"taxType,omitempty"`
 	BankAccount string `json:"bankAccount,omitempty"`
 	Account     string `json:"account,omitempty"` // a module that knows the account may name it (still checked)
+	// Settles is the id of the module's document this line settles (a payment's receivable or payable line): the line
+	// takes that document's own rate, and the difference with today's rate goes to FX_GAIN / FX_LOSS.
+	Settles string `json:"settles,omitempty"`
 }
 
 // lookup is the context of one account determination.

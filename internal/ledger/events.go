@@ -400,17 +400,64 @@ func (s *Service) sourcePeriod(ctx context.Context, b Book, date time.Time, exte
 	return p, false, apperr.Conflict("NO_OPEN_PERIOD", "Tidak ada periode terbuka untuk dokumen modul setelah tanggal dokumen.")
 }
 
-// eventLines resolves the accounts of an event's lines; a role without an account is a problem naming it.
+// eventLines resolves the accounts of an event's lines; a role without an account is a problem naming it. A line in a
+// foreign currency without a rate takes the Kurs master's rate of the day (System Parameter ACCT_FX_RATE_TYPE); a line
+// settling a document takes that document's rate, and the difference goes to exchange gain or loss. Cents of rounding
+// go to the rounding account.
 func (s *Service) eventLines(ctx context.Context, tid string, b Book, in EventInput) ([]LineInput, error) {
 	var out []LineInput
 	var missing []string
 	date := in.AccountingDate
 	var dr, cr money.Cents
+	settles := false
+	dayRate := map[string]string{}
+	rateOf := func(cur string) (string, error) {
+		if r, ok := dayRate[cur]; ok {
+			return r, nil
+		}
+		typ, err := s.PM.Parameter(ctx, tid, "ACCT_FX_RATE_TYPE")
+		if err != nil {
+			return "", err
+		}
+		if typ == "" {
+			typ = "bi_middle"
+		}
+		r, err := s.PM.Rate(ctx, tid, cur, b.Currency, typ, date)
+		if err != nil {
+			return "", err
+		}
+		if r == "" {
+			return "", apperr.Conflict("NO_RATE", fmt.Sprintf("Kurs %s ke %s (%s) tanggal %s belum ada di master Kurs Portal Master.", cur, b.Currency, typ, date))
+		}
+		if x, err := money.ParseRate(trimRateText(r)); err == nil {
+			r = x.String()
+		}
+		dayRate[cur] = r
+		return r, nil
+	}
 	for _, l := range in.Lines {
 		role := strings.ToUpper(strings.TrimSpace(l.Role))
 		cur, rate := strings.ToUpper(l.Currency), l.Rate
 		if cur == "" {
-			cur, rate = in.Currency, in.Rate
+			cur, rate = in.Currency, firstOf(l.Rate, in.Rate)
+		}
+		if cur == b.Currency {
+			rate = ""
+		} else if l.Hint.Settles != "" {
+			hr, err := s.historicalRate(ctx, in.Source, l.Hint.Settles, cur)
+			if err != nil {
+				return nil, err
+			}
+			if hr != "" {
+				rate, settles = hr, true
+			}
+		}
+		if cur != b.Currency && strings.TrimSpace(rate) == "" {
+			r, err := rateOf(cur)
+			if err != nil {
+				return nil, err
+			}
+			rate = r
 		}
 		group := s.chargeGroup(ctx, tid, l.Hint.ChargeCode)
 		code, err := s.resolveAccount(ctx, tid, b, date, lookup{source: in.Source, docType: in.DocType, currency: cur, chargeGroup: group, role: role, hint: l.Hint})
@@ -429,9 +476,6 @@ func (s *Service) eventLines(ctx context.Context, tid string, b Book, in EventIn
 			}
 			missing = append(missing, what)
 			continue
-		}
-		if cur == b.Currency {
-			rate = ""
 		}
 		dims := map[string]string{}
 		for k, v := range in.Dims {
@@ -462,25 +506,51 @@ func (s *Service) eventLines(ctx context.Context, tid string, b Book, in EventIn
 		sort.Strings(missing)
 		return nil, apperr.Conflict("NO_ACCOUNT", "Akun belum ditentukan untuk: "+strings.Join(dedupe(missing), ", ")+". Atur di Portal Master (Penentuan Akun, atau akun di master terkait), lalu proses ulang.")
 	}
-	// rounding of the conversion: a few cents go to the rounding account
-	if diff := dr - cr; diff != 0 && abs(diff) <= money.Cents(len(in.Lines)) {
-		code, err := s.resolveAccount(ctx, tid, b, date, lookup{source: in.Source, docType: in.DocType, currency: b.Currency, role: "ROUNDING"})
-		if err != nil {
-			return nil, err
-		}
-		if code == "" {
-			return nil, apperr.Conflict("NO_ACCOUNT", "Akun belum ditentukan untuk: "+roleName("ROUNDING")+". Atur di Portal Master (Penentuan Akun), lalu proses ulang.")
-		}
-		li := LineInput{Account: code, Currency: b.Currency, Role: "ROUNDING", Description: "Selisih pembulatan kurs"}
-		if diff > 0 {
-			li.Credit = money.Cents(diff).String()
-		} else {
-			li.Debit = money.Cents(-diff).String()
-		}
-		out = append(out, li)
+	diff := dr - cr
+	if diff == 0 {
+		return out, nil
 	}
-	return out, nil
+	role, desc := "", ""
+	switch {
+	case settles && diff > 0:
+		role, desc = "FX_GAIN", "Laba selisih kurs pelunasan"
+	case settles:
+		role, desc = "FX_LOSS", "Rugi selisih kurs pelunasan"
+	case abs(diff) <= money.Cents(len(in.Lines)):
+		role, desc = "ROUNDING", "Selisih pembulatan kurs"
+	default:
+		return out, nil // a real imbalance: buildLines names it
+	}
+	code, err := s.resolveAccount(ctx, tid, b, date, lookup{source: in.Source, docType: in.DocType, currency: b.Currency, role: role})
+	if err != nil {
+		return nil, err
+	}
+	if code == "" {
+		return nil, apperr.Conflict("NO_ACCOUNT", "Akun belum ditentukan untuk: "+roleName(role)+". Atur di Portal Master (Penentuan Akun), lalu proses ulang.")
+	}
+	li := LineInput{Account: code, Currency: b.Currency, Role: role, Description: desc}
+	if diff > 0 {
+		li.Credit = money.Cents(diff).String()
+	} else {
+		li.Debit = money.Cents(-diff).String()
+	}
+	return append(out, li), nil
 }
+
+// historicalRate is the rate a module's document was booked at (its receivable or payable lines in currency cur),
+// with 8 decimals; "" when it is not in the books.
+func (s *Service) historicalRate(ctx context.Context, source, docID, cur string) (string, error) {
+	var r *string
+	err := s.DB.Q(ctx).QueryRow(ctx, `SELECT round(sum(l.debit + l.credit) / nullif(sum(l.amount_tx), 0), 8)::text FROM acct.journal_line l JOIN acct.journal j ON j.id = l.journal_id
+		WHERE j.source_module = $1 AND j.source_doc_id = $2 AND j.kind = 'auto' AND j.status = 'posted' AND j.reversed_by_id IS NULL
+		AND l.account_role IN ('RECEIVABLE', 'PAYABLE') AND l.currency = $3`, source, docID, cur).Scan(&r)
+	if err != nil || r == nil {
+		return "", err
+	}
+	return trimRateText(*r), nil
+}
+
+func trimRateText(s string) string { return trimRate(s) }
 
 func abs(c money.Cents) money.Cents {
 	if c < 0 {

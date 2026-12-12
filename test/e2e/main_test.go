@@ -415,6 +415,12 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		notFound(w)
+	case p == "/pm/masters/exchange-rates/lookup":
+		if r.URL.Query().Get("from") == "USD" && r.URL.Query().Get("type") == "bi_middle" {
+			writeJSON(w, 200, map[string]any{"rate": 16200})
+			return
+		}
+		notFound(w)
 	case p == "/ff/accounting/summary":
 		rows := f.summaries[r.URL.Query().Get("date")]
 		if rows == nil {
