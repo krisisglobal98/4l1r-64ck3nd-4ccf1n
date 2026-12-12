@@ -310,6 +310,13 @@ func Routes(mux *http.ServeMux, s *Service, sr SummaryReader) {
 		}
 		return httpx.JSON(w, http.StatusOK, page)
 	})
+	h("POST /acct/events/retry-all", func(w http.ResponseWriter, r *http.Request) error {
+		res, err := s.RetryAll(r.Context())
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, res)
+	})
 	h("POST /acct/events/{id}/retry", func(w http.ResponseWriter, r *http.Request) error {
 		res, err := s.Retry(r.Context(), r.PathValue("id"))
 		if err != nil {

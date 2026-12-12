@@ -924,3 +924,31 @@ func normalizeNum(s string) string {
 func (s *Service) CompletenessFor(ctx context.Context, tid string, sr SummaryReader, source, from, to string) ([]CompletenessRow, error) {
 	return s.checkCompleteness(ctx, tid, sr, source, from, to)
 }
+
+// RetryAll processes every queued event again (at most 500, oldest first): after a book was opened or a master fixed.
+func (s *Service) RetryAll(ctx context.Context) (map[string]int, error) {
+	if _, err := access.Require(ctx, "acct.exception", "update"); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Q(ctx).Query(ctx, `SELECT id::text FROM acct.event WHERE status = 'exception' ORDER BY received_at LIMIT 500`)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{"posted": 0, "skipped": 0, "exception": 0}
+	for _, id := range ids {
+		res, err := s.Retry(ctx, id)
+		if err != nil {
+			var ae *apperr.Error
+			if errors.As(err, &ae) && ae.Code == "EVENT_DONE" {
+				continue // done meanwhile (a post that let its waiting reverse through)
+			}
+			return out, err
+		}
+		out[res.Status]++
+	}
+	return out, nil
+}
