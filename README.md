@@ -31,6 +31,7 @@ make test && make test-e2e    # e2e on 8116 with a fake Portal Master/Authentica
 | Dimensions | per account required/forbidden; hierarchy completed (a block names its division and estate); used by the legal entity |
 | Periods (K10) | per area `source` (modules) and `gl`: future → open → soft_closed (source, after `ACCT_SOFT_CLOSE_DAYS` working days) → closed; reopen with a reason for `ACCT_REOPEN_HOURS`; period 0 opening balances, 13 audit adjustments; closing period 13 posts the year-end closing journal to retained earnings (role RETAINED_EARNINGS), reopening reverses it |
 | Cut-off | a company's own document dated in a closed period waits; an external one (`external: true`, a vendor's bill) goes to the first open period, marked late |
+| Kas & Bank (Phase 2) | cash documents are journals of kind `cash` (rights acct.cash); the bank line comes from the Rekening Bank Perusahaan (one Kas & Bank account per account); the other side takes no control account; a cash box never goes below zero; a bank account whose statements are imported must be reconciled before its period closes (checklist) |
 | Numbers | Format Penomoran `ACCT.JV/JA/RV/OB/CL` (`{PT}` = the legal entity's Singkatan), counter per legal entity here; defaults when none is set |
 
 ## API (`/acct`)
@@ -46,6 +47,10 @@ make test && make test-e2e    # e2e on 8116 with a fake Portal Master/Authentica
 | `GET /acct/events?status=exception`, `POST /acct/events/{id}/retry`, `GET /acct/completeness?source=ff&from=&to=` | acct.exception | integration queue and completeness |
 | `GET /acct/reports/{trial-balance\|ledger\|balance-sheet\|profit-loss}?book=&from=&to=&account=&dim.ALIAS=&format=xlsx` | acct.report | reports with drill-down and Excel |
 | `GET /acct/audit`, `GET /acct/home` | acct.audit / any | audit trail; the caller's queues |
+| `POST /acct/cash`, `PUT /acct/cash/{id}` (list/view/actions/reverse: the journal routes, `?cashKind=in\|out\|transfer&cashAccount=`) | acct.cash | Kas Masuk / Kas Keluar `{book, kind, account, accountingDate, description, party, reference, rate, lines[{account, amount, dims, partner, description}]}`; Transfer `{…, toAccount, amount, toAmount, toRate, fee}`; numbers `ACCT.CR/CP/CT` |
+| `GET /acct/cash/positions?book=` | acct.cash / reconciliation / report | per bank account and cash box: book balance, last bank balance, open rows, ceiling warning |
+| `POST /acct/statements/upload?book=&account=&profile=&fileName=[&commit=true]`, `GET /acct/statements[?account=]`, `GET/DELETE /acct/statements/{id}` | acct.bankStatement | statement file (csv/xlsx/MT940) read with the Profil Mutasi Bank; same file refused, imported rows skipped; saving auto-matches |
+| `GET /acct/reconciliation?book=&account=&period=YYYY-MM`, `POST /acct/reconciliation/{auto-match\|match}`, `DELETE /acct/reconciliation/match/{id}`, `POST /acct/statement-lines/{id}/{ignore\|restore}`, `POST /acct/reconciliation/{close\|reopen}` | acct.reconciliation (close/reopen: approve) | bank vs book, open items both sides, matches; closing needs the statement to the period's end and no difference, and freezes the period's matches |
 
 ### Accounting event contract v1
 

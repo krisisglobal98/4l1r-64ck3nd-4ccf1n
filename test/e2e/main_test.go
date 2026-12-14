@@ -246,6 +246,7 @@ var accounts = []map[string]any{
 	acc("MCA0026", "1-1150", "Kas Kecil Kantor", "cash_bank", map[string]any{"controlKind": "bank"}),
 	acc("MCA0027", "6-1400", "Beban Kantor", "expense", nil),
 	acc("MCA0028", "7-1200", "Pendapatan Bunga", "other_income", nil),
+	acc("MCA0029", "1-1230", "Bank BCA Rekon", "cash_bank", map[string]any{"controlKind": "bank"}),
 }
 
 func strp(s string) *string { return &s }
@@ -358,6 +359,7 @@ var bankAccounts = map[string]map[string]any{
 	"MRP003": bankAcc("MRP003", "Mandiri USD", "bank", "USD", "MCA0025", "1-1220", nil),
 	"MRP004": bankAcc("MRP004", "Kas Kecil Kantor", "cash", "IDR", "MCA0026", "1-1150", map[string]any{"cashCeiling": 5000000.0}),
 	"MRP005": bankAcc("MRP005", "Rekening Tanpa Akun", "bank", "IDR", "", "", nil),
+	"MRP006": bankAcc("MRP006", "BCA Rekon", "bank", "IDR", "MCA0029", "1-1230", map[string]any{"statementProfileCode": "MPB001"}),
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -431,7 +433,7 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 	case p == "/pm/masters/company-bank-accounts":
 		list := []map[string]any{}
-		for _, k := range []string{"MRP001", "MRP002", "MRP003", "MRP004", "MRP005"} {
+		for _, k := range []string{"MRP001", "MRP002", "MRP003", "MRP004", "MRP005", "MRP006"} {
 			list = append(list, bankAccounts[k])
 		}
 		writeJSON(w, 200, list)

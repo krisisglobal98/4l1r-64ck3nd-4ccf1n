@@ -252,6 +252,13 @@ func (s *Service) checklist(ctx context.Context, p Period) ([]CheckItem, error) 
 		return nil, err
 	}
 	out = append(out, CheckItem{"recurring", "Jurnal berulang periode ini sudah dibuat", recurringDue == 0, fmt.Sprintf("%d jurnal berulang belum dibuat", recurringDue), false})
+	if u, ok := access.UserFrom(ctx); ok && p.No >= 1 && p.No <= 12 {
+		rec, err := s.reconChecklist(ctx, u.TenantID, p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec...)
+	}
 	out = append(out, CheckItem{"review", "Laporan periode sudah direview", false, "Diperiksa oleh controller sebelum menutup", false})
 	return out, nil
 }

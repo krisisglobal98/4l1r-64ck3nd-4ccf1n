@@ -197,6 +197,135 @@ func Routes(mux *http.ServeMux, s *Service, sr SummaryReader) {
 		}
 		return httpx.JSON(w, http.StatusOK, j)
 	})
+	h("GET /acct/cash/positions", func(w http.ResponseWriter, r *http.Request) error {
+		list, err := s.Positions(r.Context(), q(r, "book"))
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, list)
+	})
+
+	// Mutasi Bank and Rekonsiliasi
+	h("POST /acct/statements/upload", func(w http.ResponseWriter, r *http.Request) error {
+		data, name, err := readUploadNamed(r)
+		if err != nil {
+			return err
+		}
+		if n := q(r, "fileName"); n != "" {
+			name = n
+		}
+		res, err := s.ImportStatement(r.Context(), q(r, "book"), q(r, "account"), q(r, "profile"), name, data, q(r, "commit") == "true")
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, res)
+	})
+	h("GET /acct/statements", func(w http.ResponseWriter, r *http.Request) error {
+		list, err := s.Statements(r.Context(), q(r, "account"))
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, list)
+	})
+	h("GET /acct/statements/{id}", func(w http.ResponseWriter, r *http.Request) error {
+		x, err := s.StatementByID(r.Context(), r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, x)
+	})
+	h("DELETE /acct/statements/{id}", func(w http.ResponseWriter, r *http.Request) error {
+		if err := s.DeleteStatement(r.Context(), r.PathValue("id")); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	})
+	h("POST /acct/statement-lines/{id}/{action}", func(w http.ResponseWriter, r *http.Request) error {
+		var in struct {
+			Reason string `json:"reason"`
+		}
+		if r.ContentLength > 0 {
+			if err := decode(r, &in); err != nil {
+				return err
+			}
+		}
+		var err error
+		switch r.PathValue("action") {
+		case "ignore":
+			err = s.IgnoreLine(r.Context(), r.PathValue("id"), in.Reason, true)
+		case "restore":
+			err = s.IgnoreLine(r.Context(), r.PathValue("id"), in.Reason, false)
+		default:
+			return apperr.NotFound()
+		}
+		if err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	})
+	h("GET /acct/reconciliation", func(w http.ResponseWriter, r *http.Request) error {
+		x, err := s.Reconcile(r.Context(), q(r, "book"), q(r, "account"), q(r, "period"))
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, x)
+	})
+	h("POST /acct/reconciliation/auto-match", func(w http.ResponseWriter, r *http.Request) error {
+		u, err := access.Require(r.Context(), "acct.reconciliation", "update")
+		if err != nil {
+			return err
+		}
+		b, err := s.book(r.Context(), u, q(r, "book"))
+		if err != nil {
+			return err
+		}
+		n, err := s.AutoMatch(r.Context(), b, q(r, "account"))
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, map[string]int{"matched": n})
+	})
+	h("POST /acct/reconciliation/match", func(w http.ResponseWriter, r *http.Request) error {
+		var in MatchInput
+		if err := decode(r, &in); err != nil {
+			return err
+		}
+		if err := s.Match(r.Context(), in); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	})
+	h("DELETE /acct/reconciliation/match/{id}", func(w http.ResponseWriter, r *http.Request) error {
+		if err := s.Unmatch(r.Context(), r.PathValue("id")); err != nil {
+			return err
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	})
+	h("POST /acct/reconciliation/{action}", func(w http.ResponseWriter, r *http.Request) error {
+		var in struct {
+			Book, Account, Period, Note string
+		}
+		if err := decode(r, &in); err != nil {
+			return err
+		}
+		var reopen bool
+		switch r.PathValue("action") {
+		case "close":
+		case "reopen":
+			reopen = true
+		default:
+			return apperr.NotFound()
+		}
+		x, err := s.CloseReconciliation(r.Context(), in.Book, in.Account, in.Period, in.Note, reopen)
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, x)
+	})
 	h("GET /acct/journals/{id}", func(w http.ResponseWriter, r *http.Request) error {
 		j, err := s.Journal(r.Context(), r.PathValue("id"))
 		if err != nil {
@@ -422,6 +551,26 @@ func Routes(mux *http.ServeMux, s *Service, sr SummaryReader) {
 		}
 		return httpx.JSON(w, http.StatusOK, x)
 	})
+}
+
+// readUploadNamed reads the uploaded file and its name (multipart only; a raw body has none).
+func readUploadNamed(r *http.Request) ([]byte, string, error) {
+	const max = 10 << 20
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/") {
+		r.Body = http.MaxBytesReader(nil, r.Body, max+1024)
+		if err := r.ParseMultipartForm(max); err != nil {
+			return nil, "", apperr.BadRequest("File terlalu besar atau tidak terbaca (maksimal 10 MB).")
+		}
+		f, h, err := r.FormFile("file")
+		if err != nil {
+			return nil, "", apperr.BadRequest("Pilih file mutasi.")
+		}
+		defer f.Close()
+		b, err := io.ReadAll(f)
+		return b, h.Filename, err
+	}
+	b, err := readUpload(r)
+	return b, "", err
 }
 
 // readUpload reads the uploaded file: a multipart field "file" or the raw body (at most 10 MiB).
