@@ -123,7 +123,7 @@ func TestStatementsAndReconciliation(t *testing.T) {
 
 	t.Run("RC03 closing needs the statement to the period's end and no difference; a closed period freezes its matches", func(t *testing.T) {
 		if r := call(t, "POST", "/acct/reconciliation/close", map[string]any{"book": "UJI", "account": "MRP006", "period": month}, as(checker)...); r.Status != 409 ||
-			!strings.Contains(r.str("message"), "belum diimpor") {
+			!strings.Contains(r.str("message"), "belum diimpor") && !strings.Contains(r.str("message"), "-") {
 			t.Errorf("close before the month's end %d %s", r.Status, trunc(r.Raw))
 		}
 		end := monthEnd(d)

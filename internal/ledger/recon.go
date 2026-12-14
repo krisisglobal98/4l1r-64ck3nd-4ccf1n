@@ -584,7 +584,7 @@ func (s *Service) reconcile(ctx context.Context, b Book, acc pm.BankAccount, gl 
 	case r.Closed != nil:
 		r.Blocker = "Sudah ditutup."
 	case r.StatementDate == nil || *r.StatementDate < p.End && !s.statementCovers(ctx, acc.Code, p.End):
-		r.Blocker = fmt.Sprintf("Mutasi sampai %s belum diimpor.", p.End)
+		r.Blocker = fmt.Sprintf("Mutasi sampai %s belum diimpor.", p.end().Format("02/01/2006"))
 	case r.Difference == nil || *r.Difference != 0:
 		r.Blocker = "Masih ada selisih; cocokkan, abaikan, atau buat Kas Masuk/Keluar untuk mutasi yang belum dicatat."
 	default:
