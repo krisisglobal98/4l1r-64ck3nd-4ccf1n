@@ -344,14 +344,57 @@ func (c Client) TaxType(ctx context.Context, tid, code string) (TaxType, error) 
 }
 
 type BankAccount struct {
-	Code          string  `json:"code"`
-	Name          string  `json:"name"`
-	GLAccountCode *string `json:"glAccountCode"`
+	Code                 string   `json:"code"`
+	Name                 string   `json:"name"`
+	Active               bool     `json:"active"`
+	Kind                 string   `json:"kind"` // bank | cash
+	BankCode             string   `json:"bankCode"`
+	AccountNumber        string   `json:"accountNumber"`
+	CurrencyISO          string   `json:"currencyIso"`
+	CashCeiling          *float64 `json:"cashCeiling"`
+	StatementProfileCode *string  `json:"statementProfileCode"`
+	GLAccountCode        *string  `json:"glAccountCode"`
+	GLAccountNo          *string  `json:"glAccountNo"`
 }
 
 func (c Client) BankAccount(ctx context.Context, tid, code string) (BankAccount, error) {
 	var x BankAccount
 	return x, c.get(ctx, tid, "/pm/masters/company-bank-accounts/"+esc(code), &x)
+}
+
+// BankAccounts are the company's bank accounts and cash boxes.
+func (c Client) BankAccounts(ctx context.Context, tid string) ([]BankAccount, error) {
+	var x []BankAccount
+	return x, c.get(ctx, tid, "/pm/masters/company-bank-accounts", &x)
+}
+
+// StatementProfile is a Profil Mutasi Bank: how a bank's statement file is read.
+type StatementProfile struct {
+	Code              string  `json:"code"`
+	Name              string  `json:"name"`
+	Active            bool    `json:"active"`
+	Format            string  `json:"fileFormat"`
+	CSVDelimiter      *string `json:"csvDelimiter"`
+	HeaderMarker      *string `json:"headerMarker"`
+	ColDate           *string `json:"colDate"`
+	ColDescription    *string `json:"colDescription"`
+	ColReference      *string `json:"colReference"`
+	ColDebit          *string `json:"colDebit"`
+	ColCredit         *string `json:"colCredit"`
+	ColAmount         *string `json:"colAmount"`
+	ColDirection      *string `json:"colDirection"`
+	DebitMarker       *string `json:"debitMarker"`
+	ColBalance        *string `json:"colBalance"`
+	DateFormats       *string `json:"dateFormats"`
+	ThousandSeparator *string `json:"thousandSeparator"`
+	DecimalSeparator  string  `json:"decimalSeparator"`
+	IgnorePrefixes    *string `json:"ignorePrefixes"`
+	Assumption        bool    `json:"assumption"`
+}
+
+func (c Client) StatementProfile(ctx context.Context, tid, code string) (StatementProfile, error) {
+	var x StatementProfile
+	return x, c.get(ctx, tid, "/pm/masters/bank-statement-profiles/"+esc(code), &x)
 }
 
 type Charge struct {

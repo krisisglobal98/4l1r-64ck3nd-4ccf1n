@@ -156,7 +156,8 @@ func Routes(mux *http.ServeMux, s *Service, sr SummaryReader) {
 	// Journals
 	h("GET /acct/journals", func(w http.ResponseWriter, r *http.Request) error {
 		page, err := s.Journals(r.Context(), JournalFilter{Book: q(r, "book"), Status: q(r, "status"), Kind: q(r, "kind"), Q: q(r, "q"), From: q(r, "from"),
-			To: q(r, "to"), Source: q(r, "source"), Account: q(r, "account"), Page: qint(r, "page"), Size: qint(r, "size")})
+			To: q(r, "to"), Source: q(r, "source"), Account: q(r, "account"), CashKind: q(r, "cashKind"), CashAccount: q(r, "cashAccount"),
+			Page: qint(r, "page"), Size: qint(r, "size")})
 		if err != nil {
 			return err
 		}
@@ -172,6 +173,29 @@ func Routes(mux *http.ServeMux, s *Service, sr SummaryReader) {
 			return err
 		}
 		return httpx.JSON(w, http.StatusCreated, j)
+	})
+	// Kas & Bank: a cash document is a journal of kind cash (list, view, actions, reversal: the journal routes).
+	h("POST /acct/cash", func(w http.ResponseWriter, r *http.Request) error {
+		var in CashInput
+		if err := decode(r, &in); err != nil {
+			return err
+		}
+		j, err := s.CreateCash(r.Context(), in)
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusCreated, j)
+	})
+	h("PUT /acct/cash/{id}", func(w http.ResponseWriter, r *http.Request) error {
+		var in CashInput
+		if err := decode(r, &in); err != nil {
+			return err
+		}
+		j, err := s.UpdateCash(r.Context(), r.PathValue("id"), in)
+		if err != nil {
+			return err
+		}
+		return httpx.JSON(w, http.StatusOK, j)
 	})
 	h("GET /acct/journals/{id}", func(w http.ResponseWriter, r *http.Request) error {
 		j, err := s.Journal(r.Context(), r.PathValue("id"))

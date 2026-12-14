@@ -121,12 +121,22 @@ func anyRead(ctx context.Context) (access.User, error) {
 	if !ok {
 		return u, &apperr.Error{Status: http.StatusUnauthorized, Code: "SIGNED_OUT", Message: "Sesi tidak ditemukan. Silakan masuk kembali."}
 	}
-	for _, m := range []string{"acct.journal", "acct.report", "acct.period", "acct.openingBalance", "acct.exception", "acct.audit"} {
+	for _, m := range []string{"acct.journal", "acct.report", "acct.period", "acct.openingBalance", "acct.exception", "acct.audit",
+		"acct.cash", "acct.bankStatement", "acct.reconciliation"} {
 		if access.Can(u, m, "read") {
 			return u, nil
 		}
 	}
 	return u, apperr.Forbidden()
+}
+
+// signedIn is the caller (a journal's own menu is checked once it is read).
+func signedIn(ctx context.Context) (access.User, error) {
+	u, ok := access.UserFrom(ctx)
+	if !ok {
+		return u, &apperr.Error{Status: http.StatusUnauthorized, Code: "SIGNED_OUT", Message: "Sesi tidak ditemukan. Silakan masuk kembali."}
+	}
+	return u, nil
 }
 
 // book finds a book by its legal entity code, abbreviation or id, and checks the caller may see it.

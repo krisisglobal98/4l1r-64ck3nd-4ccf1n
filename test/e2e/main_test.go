@@ -66,7 +66,7 @@ func TestMain(m *testing.M) {
 // reset empties every table of the accounting schema (the table owner bypasses Row-Level Security).
 func reset() {
 	ctx := context.Background()
-	if _, err := owner.Exec(ctx, `TRUNCATE acct.audit, acct.completeness, acct.event, acct.balance, acct.journal_line, acct.journal, acct.recurring,
+	if _, err := owner.Exec(ctx, `TRUNCATE acct.recon_period, acct.recon_match_line, acct.statement_line, acct.recon_match, acct.statement, acct.audit, acct.completeness, acct.event, acct.balance, acct.journal_line, acct.journal, acct.recurring,
 		acct.dim_set, acct.period_area, acct.period, acct.book, acct.doc_counter, acct.actor, acct.outbox CASCADE`); err != nil {
 		panic(err)
 	}
@@ -241,6 +241,11 @@ var accounts = []map[string]any{
 	acc("MCA0021", "7-3100", "Selisih Pembulatan", "other_expense", nil),
 	acc("MCA0022", "6-1300", "Beban Lama", "expense", map[string]any{"active": false}),
 	acc("MCA0023", "6-9000", "Beban Administrasi Bank", "expense", nil),
+	acc("MCA0024", "1-1210", "Bank Mandiri IDR", "cash_bank", map[string]any{"controlKind": "bank"}),
+	acc("MCA0025", "1-1220", "Bank Mandiri USD", "cash_bank", map[string]any{"controlKind": "bank"}),
+	acc("MCA0026", "1-1150", "Kas Kecil Kantor", "cash_bank", map[string]any{"controlKind": "bank"}),
+	acc("MCA0027", "6-1400", "Beban Kantor", "expense", nil),
+	acc("MCA0028", "7-1200", "Pendapatan Bunga", "other_income", nil),
 }
 
 func strp(s string) *string { return &s }
@@ -320,7 +325,40 @@ var taxTypes = map[string]map[string]any{
 	"MPJ002": {"code": "MPJ002", "name": "PPh 23", "method": "withheld", "whtPayableAccountCode": "MCA0010", "whtPrepaidAccountCode": "MCA0006"},
 }
 
-var bankAccounts = map[string]map[string]any{"MRP001": {"code": "MRP001", "name": "BRI Operasional", "glAccountCode": "MCA0003"}}
+func bankAcc(code, name, kind, cur, gl, glNo string, extra map[string]any) map[string]any {
+	m := map[string]any{"code": code, "name": name, "active": true, "kind": kind, "currencyIso": cur, "glAccountCode": gl, "glAccountNo": glNo,
+		"bankCode": "", "accountNumber": "", "statementProfileCode": nil, "cashCeiling": nil}
+	if kind == "bank" {
+		m["bankCode"], m["accountNumber"] = "MBK001", "00"+code[3:]
+	}
+	if gl == "" {
+		m["glAccountCode"], m["glAccountNo"] = nil, nil
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+// statementProfiles: a CSV profile with debit/credit columns and the draft BRI profile (xlsx).
+var statementProfiles = map[string]map[string]any{
+	"MPB001": {"code": "MPB001", "name": "Mandiri CSV", "active": true, "fileFormat": "csv", "csvDelimiter": ";", "headerMarker": "Tanggal",
+		"colDate": "Tanggal", "colDescription": "Keterangan", "colReference": "Referensi", "colDebit": "Debet", "colCredit": "Kredit", "colBalance": "Saldo",
+		"dateFormats": "dd/MM/yyyy", "thousandSeparator": ".", "decimalSeparator": ",", "ignorePrefixes": "SALDO AWAL; SALDO AKHIR", "assumption": false},
+	"MPB002": {"code": "MPB002", "name": "BRI (draf)", "active": true, "fileFormat": "xlsx", "headerMarker": "TANGGAL TRANSAKSI",
+		"colDate": "TANGGAL TRANSAKSI", "colDescription": "URAIAN TRANSAKSI", "colReference": "TELLER", "colDebit": "DEBET", "colCredit": "KREDIT",
+		"colBalance": "SALDO", "dateFormats": "dd/MM/yy HH:mm:ss; dd/MM/yyyy", "thousandSeparator": ",", "decimalSeparator": ".",
+		"ignorePrefixes": "SALDO AWAL; SALDO AKHIR; TOTAL", "assumption": true},
+	"MPB003": {"code": "MPB003", "name": "MT940", "active": true, "fileFormat": "mt940", "decimalSeparator": ",", "assumption": false},
+}
+
+var bankAccounts = map[string]map[string]any{
+	"MRP001": bankAcc("MRP001", "BRI Operasional", "bank", "IDR", "MCA0003", "1-1200", nil),
+	"MRP002": bankAcc("MRP002", "Mandiri IDR", "bank", "IDR", "MCA0024", "1-1210", map[string]any{"statementProfileCode": "MPB001"}),
+	"MRP003": bankAcc("MRP003", "Mandiri USD", "bank", "USD", "MCA0025", "1-1220", nil),
+	"MRP004": bankAcc("MRP004", "Kas Kecil Kantor", "cash", "IDR", "MCA0026", "1-1150", map[string]any{"cashCeiling": 5000000.0}),
+	"MRP005": bankAcc("MRP005", "Rekening Tanpa Akun", "bank", "IDR", "", "", nil),
+}
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -387,6 +425,18 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, determinations)
 	case strings.HasPrefix(p, "/pm/masters/tax-types/"):
 		if v, ok := taxTypes[strings.ToUpper(last)]; ok {
+			writeJSON(w, 200, v)
+			return
+		}
+		notFound(w)
+	case p == "/pm/masters/company-bank-accounts":
+		list := []map[string]any{}
+		for _, k := range []string{"MRP001", "MRP002", "MRP003", "MRP004", "MRP005"} {
+			list = append(list, bankAccounts[k])
+		}
+		writeJSON(w, 200, list)
+	case strings.HasPrefix(p, "/pm/masters/bank-statement-profiles/"):
+		if v, ok := statementProfiles[strings.ToUpper(last)]; ok {
 			writeJSON(w, 200, v)
 			return
 		}

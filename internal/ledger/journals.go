@@ -111,15 +111,29 @@ type Journal struct {
 	PostedBy       *string     `json:"postedBy"`
 	PostedByName   *string     `json:"postedByName"`
 	Version        int         `json:"version"`
-	Lines          []Line      `json:"lines,omitempty"`
-	periodNo       int
+	// Kas & Bank (Phase 2): the cash header of a Kas Masuk / Kas Keluar / Transfer (kept on its reversal).
+	CashKind      *string `json:"cashKind"`
+	CashAccount   *string `json:"cashAccount"`
+	CashAccountTo *string `json:"cashAccountTo"`
+	CashParty     *string `json:"cashParty"`
+	CashReference *string `json:"cashReference"`
+	Lines         []Line  `json:"lines,omitempty"`
+	periodNo      int
+}
+
+// menu is the menu whose rights act on a journal: Kas & Bank for cash documents and their reversals.
+func (j Journal) menu() string {
+	if j.CashKind != nil {
+		return "acct.cash"
+	}
+	return "acct.journal"
 }
 
 const journalSel = `SELECT j.id, j.book_id, b.abbreviation, b.currency, j.period_id, p.period_no, p.fiscal_year, to_char(p.start_date, 'YYYY-MM-DD'),
 	j.number, j.kind, j.status, to_char(j.accounting_date, 'YYYY-MM-DD'), to_char(j.document_date, 'YYYY-MM-DD'), j.late, j.description, (j.total * 100)::bigint,
 	j.source_module, j.source_doc_type, j.source_doc_id, j.source_doc_no, j.source_link, j.event_id, j.reverses_id, rv.number, j.reversed_by_id, rb.number,
 	to_char(j.auto_reverse_on, 'YYYY-MM-DD'), j.remark, j.created_at, j.created_by, ca.name, j.submitted_at, j.submitted_by, j.approved_at, j.approved_by, aa.name,
-	j.posted_at, j.posted_by, pa.name, j.version
+	j.posted_at, j.posted_by, pa.name, j.version, j.cash_kind, j.cash_account, j.cash_account_to, j.cash_party, j.cash_reference
 	FROM acct.journal j JOIN acct.book b ON b.id = j.book_id JOIN acct.period p ON p.id = j.period_id
 	LEFT JOIN acct.journal rv ON rv.id = j.reverses_id LEFT JOIN acct.journal rb ON rb.id = j.reversed_by_id
 	LEFT JOIN acct.actor ca ON ca.user_id = j.created_by LEFT JOIN acct.actor aa ON aa.user_id = j.approved_by LEFT JOIN acct.actor pa ON pa.user_id = j.posted_by`
@@ -132,7 +146,8 @@ func scanJournal(row pgx.Row) (Journal, error) {
 	err := row.Scan(&j.ID, &j.BookID, &j.Book, &j.Currency, &j.PeriodID, &j.periodNo, &fy, &pstart, &j.Number, &j.Kind, &j.Status, &j.AccountingDate,
 		&j.DocumentDate, &j.Late, &j.Description, &total, &j.SourceModule, &j.SourceDocType, &j.SourceDocID, &j.SourceDocNo, &j.SourceLink, &j.EventID,
 		&j.ReversesID, &j.ReversesNo, &j.ReversedByID, &j.ReversedByNo, &j.AutoReverseOn, &j.Remark, &j.CreatedAt, &j.CreatedBy, &j.CreatedByName,
-		&j.SubmittedAt, &j.SubmittedBy, &j.ApprovedAt, &j.ApprovedBy, &j.ApprovedByName, &j.PostedAt, &j.PostedBy, &j.PostedByName, &j.Version)
+		&j.SubmittedAt, &j.SubmittedBy, &j.ApprovedAt, &j.ApprovedBy, &j.ApprovedByName, &j.PostedAt, &j.PostedBy, &j.PostedByName, &j.Version,
+		&j.CashKind, &j.CashAccount, &j.CashAccountTo, &j.CashParty, &j.CashReference)
 	j.Total = money.Cents(total)
 	p := Period{No: j.periodNo, FiscalYear: fy, Start: pstart}
 	j.PeriodLabel = p.Label()
@@ -180,7 +195,21 @@ func (s *Service) Journal(ctx context.Context, id string) (Journal, error) {
 		return Journal{}, err
 	}
 	ctx = pm.WithMemo(ctx)
-	return s.journalFor(ctx, u, id)
+	j, err := s.journalFor(ctx, u, id)
+	if err == nil && j.CashKind == nil && !journalReader(u) {
+		return Journal{}, apperr.NotFound()
+	}
+	return j, err
+}
+
+// journalReader may read every journal; a caller with only Kas & Bank rights reads cash documents.
+func journalReader(u access.User) bool {
+	for _, m := range []string{"acct.journal", "acct.report", "acct.period", "acct.openingBalance", "acct.exception", "acct.audit"} {
+		if access.Can(u, m, "read") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) journalFor(ctx context.Context, u access.User, id string) (Journal, error) {
@@ -560,6 +589,9 @@ func (s *Service) UpdateJournal(ctx context.Context, id string, in JournalInput)
 		if err != nil {
 			return err
 		}
+		if j.Kind == "cash" {
+			return apperr.Conflict("CASH_DOCUMENT", "Dokumen kas diubah di Kas & Bank.")
+		}
 		if j.Kind != "manual" && j.Kind != "reversal" && j.Kind != "recurring" {
 			return apperr.Conflict("NOT_MANUAL", "Jurnal otomatis tidak diubah di sini; koreksi di dokumen sumbernya.")
 		}
@@ -611,7 +643,7 @@ func (s *Service) UpdateJournal(ctx context.Context, id string, in JournalInput)
 
 // DeleteJournal removes a draft or rejected manual journal (it never got a number).
 func (s *Service) DeleteJournal(ctx context.Context, id string) error {
-	u, err := access.Require(ctx, "acct.journal", "delete")
+	u, err := signedIn(ctx)
 	if err != nil {
 		return err
 	}
@@ -620,6 +652,9 @@ func (s *Service) DeleteJournal(ctx context.Context, id string) error {
 		j, b, err := s.lockJournal(ctx, u, id, 0)
 		if err != nil {
 			return err
+		}
+		if !access.Can(u, j.menu(), "delete") {
+			return apperr.Forbidden()
 		}
 		if j.Status != "draft" && j.Status != "rejected" {
 			return apperr.Conflict("JOURNAL_STATE", "Hanya jurnal draft atau ditolak yang dapat dihapus; jurnal terposting dikoreksi dengan jurnal balik.")
@@ -643,7 +678,7 @@ func (s *Service) JournalAction(ctx context.Context, id, action string, version 
 	if need == "" {
 		return Journal{}, apperr.NotFound()
 	}
-	u, err := access.Require(ctx, "acct.journal", need)
+	u, err := signedIn(ctx)
 	if err != nil {
 		return Journal{}, err
 	}
@@ -652,6 +687,9 @@ func (s *Service) JournalAction(ctx context.Context, id, action string, version 
 		j, b, err := s.lockJournal(ctx, u, id, version)
 		if err != nil {
 			return err
+		}
+		if !access.Can(u, j.menu(), need) {
+			return apperr.Forbidden()
 		}
 		if j.Kind == "auto" || j.Kind == "closing" {
 			return apperr.Conflict("NOT_MANUAL", "Jurnal ini dibuat sistem dan sudah diposting.")
@@ -740,7 +778,7 @@ func (s *Service) revalidate(ctx context.Context, tid string, b Book, j Journal)
 	if err := glOpen(p); err != nil {
 		return err
 	}
-	_, _, probs, err := s.buildLines(ctx, tid, b, date, inputsOf(j.Lines), lineRules{allowControl: j.Kind == "reversal" || j.Kind == "opening"})
+	_, _, probs, err := s.buildLines(ctx, tid, b, date, inputsOf(j.Lines), lineRules{allowControl: j.Kind == "reversal" || j.Kind == "opening" || j.Kind == "cash"})
 	if err != nil {
 		return err
 	}
@@ -754,11 +792,20 @@ func (s *Service) revalidate(ctx context.Context, tid string, b Book, j Journal)
 // reversed journal's link. It runs inside the caller's transaction.
 func (s *Service) post(ctx context.Context, u access.User, b Book, id string) error {
 	var kind, date string
-	var reverses *string
-	if err := s.DB.Q(ctx).QueryRow(ctx, `SELECT kind, to_char(accounting_date, 'YYYY-MM-DD'), reverses_id FROM acct.journal WHERE id = $1`, id).Scan(&kind, &date, &reverses); err != nil {
+	var reverses, cashKind *string
+	if err := s.DB.Q(ctx).QueryRow(ctx, `SELECT kind, to_char(accounting_date, 'YYYY-MM-DD'), reverses_id, cash_kind FROM acct.journal WHERE id = $1`, id).Scan(&kind, &date, &reverses, &cashKind); err != nil {
 		return err
 	}
-	number, err := s.nextNumber(ctx, u.TenantID, b, docTypeOf(kind), date)
+	docType := docTypeOf(kind)
+	if kind == "cash" && cashKind != nil {
+		docType = cashDocTypes[*cashKind]
+	}
+	if cashKind != nil {
+		if err := s.cashBoxesStayPositive(ctx, u.TenantID, b, id); err != nil {
+			return err
+		}
+	}
+	number, err := s.nextNumber(ctx, u.TenantID, b, docType, date)
 	if err != nil {
 		return err
 	}
@@ -809,6 +856,9 @@ var defaultPatterns = map[string]pm.Numbering{
 	"ACCT.RV": {Pattern: "{PT}/RV/{YY}/{SEQ:5}", Reset: "yearly", Scope: "company"},
 	"ACCT.OB": {Pattern: "{PT}/OB/{YYYY}/{SEQ:3}", Reset: "yearly", Scope: "company"},
 	"ACCT.CL": {Pattern: "{PT}/CL/{YYYY}/{SEQ:3}", Reset: "yearly", Scope: "company"},
+	"ACCT.CR": {Pattern: "{PT}/CR/{YY}/{SEQ:5}", Reset: "yearly", Scope: "company"},
+	"ACCT.CP": {Pattern: "{PT}/CP/{YY}/{SEQ:5}", Reset: "yearly", Scope: "company"},
+	"ACCT.CT": {Pattern: "{PT}/CT/{YY}/{SEQ:5}", Reset: "yearly", Scope: "company"},
 }
 
 var tokenRe = regexp.MustCompile(`\{([A-Z]+)(?::(\d+))?\}`)
@@ -880,7 +930,7 @@ func translateDB(err error) error {
 // date in an open period), with the reason. A manual journal's reversal waits for approval like any journal; the
 // reversal of a module's journal comes from the module (its document is voided there).
 func (s *Service) Reverse(ctx context.Context, id, date, reason string) (Journal, error) {
-	u, err := access.Require(ctx, "acct.journal", "create")
+	u, err := signedIn(ctx)
 	if err != nil {
 		return Journal{}, err
 	}
@@ -890,6 +940,9 @@ func (s *Service) Reverse(ctx context.Context, id, date, reason string) (Journal
 		j, b, err := s.lockJournal(ctx, u, id, 0)
 		if err != nil {
 			return err
+		}
+		if !access.Can(u, j.menu(), "create") {
+			return apperr.Forbidden()
 		}
 		if j.Status != "posted" {
 			return apperr.Conflict("JOURNAL_STATE", "Hanya jurnal terposting yang dibalik; draft cukup diubah atau dihapus.")
@@ -947,8 +1000,10 @@ func (s *Service) Reverse(ctx context.Context, id, date, reason string) (Journal
 			return apperr.Validation(probs)
 		}
 		if err := s.DB.Q(ctx).QueryRow(ctx, `INSERT INTO acct.journal (book_id, period_id, kind, status, accounting_date, document_date, description, total,
-			reverses_id, remark, created_by, submitted_at, submitted_by) VALUES ($1, $2, 'reversal', 'submitted', $3::date, $3::date, $4, $5::numeric / 100, $6, $7, $8, now(), $8)
-			RETURNING id`, b.ID, p.ID, when.Format(day), h.desc, int64(total), j.ID, r, u.ID).Scan(&rid); err != nil {
+			reverses_id, remark, created_by, submitted_at, submitted_by, cash_kind, cash_account, cash_account_to, cash_party, cash_reference)
+			VALUES ($1, $2, 'reversal', 'submitted', $3::date, $3::date, $4, $5::numeric / 100, $6, $7, $8, now(), $8, $9, $10, $11, $12, $13)
+			RETURNING id`, b.ID, p.ID, when.Format(day), h.desc, int64(total), j.ID, r, u.ID,
+			j.CashKind, j.CashAccount, j.CashAccountTo, j.CashParty, j.CashReference).Scan(&rid); err != nil {
 			return err
 		}
 		if err := s.storeLines(ctx, rid, lines); err != nil {
@@ -965,6 +1020,7 @@ func (s *Service) Reverse(ctx context.Context, id, date, reason string) (Journal
 // JournalFilter narrows the journal list.
 type JournalFilter struct {
 	Book, Status, Kind, Q, From, To, Source, Account string
+	CashKind, CashAccount                            string
 	Page, Size                                       int
 }
 
@@ -993,7 +1049,6 @@ func (s *Service) Journals(ctx context.Context, f JournalFilter) (JournalPage, e
 			ids = append(ids, b.ID)
 		}
 	}
-	_ = u
 	if f.Size <= 0 || f.Size > 200 {
 		f.Size = 25
 	}
@@ -1001,6 +1056,9 @@ func (s *Service) Journals(ctx context.Context, f JournalFilter) (JournalPage, e
 		f.Page = 1
 	}
 	where := []string{"j.book_id = ANY($1)"}
+	if !journalReader(u) {
+		where = append(where, "j.cash_kind IS NOT NULL")
+	}
 	args := []any{ids}
 	arg := func(v any) string { args = append(args, v); return fmt.Sprintf("$%d", len(args)) }
 	if f.Status != "" {
@@ -1011,6 +1069,13 @@ func (s *Service) Journals(ctx context.Context, f JournalFilter) (JournalPage, e
 	}
 	if f.Source != "" {
 		where = append(where, "j.source_module = "+arg(strings.ToLower(f.Source)))
+	}
+	if f.CashKind != "" {
+		where = append(where, "j.cash_kind = "+arg(f.CashKind))
+	}
+	if f.CashAccount != "" {
+		a := arg(f.CashAccount)
+		where = append(where, "(lower(j.cash_account) = lower("+a+") OR lower(j.cash_account_to) = lower("+a+"))")
 	}
 	if t, err := ParseDay(f.From); err == nil {
 		where = append(where, "j.accounting_date >= "+arg(t.Format(day))+"::date")
@@ -1024,7 +1089,8 @@ func (s *Service) Journals(ctx context.Context, f JournalFilter) (JournalPage, e
 		}
 		like := "%" + strings.ToLower(q) + "%"
 		a := arg(like)
-		where = append(where, "(lower(coalesce(j.number, '')) LIKE "+a+" OR lower(j.description) LIKE "+a+" OR lower(coalesce(j.source_doc_no, '')) LIKE "+a+")")
+		where = append(where, "(lower(coalesce(j.number, '')) LIKE "+a+" OR lower(j.description) LIKE "+a+" OR lower(coalesce(j.source_doc_no, '')) LIKE "+a+
+			" OR lower(coalesce(j.cash_party, '')) LIKE "+a+" OR lower(coalesce(j.cash_reference, '')) LIKE "+a+")")
 	}
 	if a := strings.TrimSpace(f.Account); a != "" {
 		where = append(where, "EXISTS (SELECT 1 FROM acct.journal_line x WHERE x.journal_id = j.id AND (lower(x.account_no) = lower("+arg(a)+") OR lower(x.account_code) = lower($"+strconv.Itoa(len(args))+")))")
