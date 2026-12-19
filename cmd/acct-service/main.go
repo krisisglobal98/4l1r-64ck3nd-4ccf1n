@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // Asia/Jakarta also on hosts without a zoneinfo database (Windows)
 
 	"alir.local/acct-service/internal/ff"
 	"alir.local/acct-service/internal/ledger"
